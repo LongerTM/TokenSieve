@@ -487,4 +487,119 @@ export function formatStats(agg, opts = {}) {
   return lines.join("\n");
 }
 
+// ---------- Ollama Client ----------
+
+const NORMALIZE_MODEL = (n) => String(n || "").endsWith(":latest") ? String(n).slice(0, -7) : String(n);
+
+export async function ollamaTags(baseUrl, fetchImpl = fetch) {
+  const resp = await fetchImpl(`${baseUrl}/api/tags`);
+  if (!resp.ok) throw new Error(`Ollama tags: ${resp.status} ${resp.statusText}`);
+  const body = await resp.json();
+  return (body.models || []).map((m) => m.name);
+}
+
+export async function ollamaPs(baseUrl, fetchImpl = fetch) {
+  const resp = await fetchImpl(`${baseUrl}/api/ps`);
+  if (!resp.ok) throw new Error(`Ollama ps: ${resp.status} ${resp.statusText}`);
+  const body = await resp.json();
+  return (body.models || []).map((m) => ({ name: m.name, size: m.size, sizeVram: m.size_vram }));
+}
+
+export function decideLlmCall(psList, model, respectOtherModels) {
+  const norm = NORMALIZE_MODEL;
+  if (!respectOtherModels) return { allow: true };
+  const oursLoaded = psList.some((p) => norm(p.name) === norm(model));
+  let foreignLoaded = false;
+  for (const p of psList) {
+    if (norm(p.name) !== norm(model)) {
+      foreignLoaded = true;
+      break;
+    }
+  }
+  if (foreignLoaded && !oursLoaded) return { allow: false, reason: "foreign_model" };
+  return { allow: true };
+}
+
+export async function ensureModel({ baseUrl, model, fetchImpl = fetch, onProgress }) {
+  try {
+    const tags = await ollamaTags(baseUrl, fetchImpl);
+    if (tags.some((t) => t === model || NORMALIZE_MODEL(t) === NORMALIZE_MODEL(model))) {
+      return { state: "ready", pulled: false };
+    }
+    const resp = await fetchImpl(`${baseUrl}/api/pull`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: model, stream: true }),
+    });
+    if (!resp.ok) throw new Error(`Pull failed: ${resp.status} ${resp.statusText}`);
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    const handleLine = (raw) => {
+      const line = raw.trim();
+      if (!line) return;
+      const obj = JSON.parse(line);
+      if (obj.error) throw new Error(String(obj.error));
+      if (obj.status) {
+        const total = typeof obj.total === "number" && obj.total > 0 ? obj.total : undefined;
+        onProgress?.({
+          status: obj.status,
+          completed: obj.completed,
+          total: obj.total,
+          percent: total ? Math.round(((obj.completed || 0) / total) * 100) : undefined,
+        });
+      }
+    };
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = buffer.indexOf("\n")) !== -1) {
+        handleLine(buffer.slice(0, nl));
+        buffer = buffer.slice(nl + 1);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) handleLine(buffer);
+    return { state: "ready", pulled: true };
+  } catch (e) {
+    return { state: "error", pulled: false, error: String(e?.message || e) };
+  }
+}
+
+export async function ollamaChat(baseUrl, model, prompt, { timeoutMs = 120000, numPredict = 800, numCtx = 32768, keepAlive = "15m", fetchImpl = fetch } = {}) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  const t0 = performance.now();
+  try {
+    const resp = await fetchImpl(`${baseUrl}/api/chat`, {
+      method: "POST",
+      signal: ctrl.signal,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model,
+        messages: [{ role: "user", content: prompt }],
+        stream: false,
+        think: false,
+        keep_alive: keepAlive,
+        options: { num_ctx: numCtx, num_predict: numPredict, temperature: 0 },
+      }),
+    });
+    clearTimeout(timer);
+    if (!resp.ok) throw new Error(`Chat failed: ${resp.status} ${resp.statusText}`);
+    const body = await resp.json();
+    if (body.error || typeof body.error !== "undefined") throw new Error(body.error);
+    const content = body.message?.content ?? "";
+    if (typeof content !== "string" || !content.trim()) throw new Error("empty response");
+    return { content, ms: Math.round(performance.now() - t0) };
+  } catch (e) {
+    clearTimeout(timer);
+    if (e.name === "AbortError" || e.message.includes("timeout")) {
+      throw new Error(`timeout after ${timeoutMs}ms`);
+    }
+    throw e;
+  }
+}
+
 export default { id: "local-saver", async setup(ctx) {} };
