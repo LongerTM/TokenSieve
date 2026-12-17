@@ -1,0 +1,335 @@
+// src/modules/checkout/promo.ts
+const MAX_STACKABLE = 2;
+
+export function validatePromo(code, userId, now) {
+  // Look up the promo record and reject unknown, expired or exhausted codes.
+  const promo = promos[code];
+  if (!promo) return { valid: false, reason: "unknown_code" };
+  const expiresAt = promo.expiresAt;
+  if (expiresAt <= now) return { valid: false, reason: "expired" };
+  const perUserLimit = promo.perUserLimit;
+  const used = countUsage(code, userId);
+  if (used >= perUserLimit) return { valid: false, reason: "limit_reached" };
+  const discountPercent = Math.min(promo.discountPercent, 30);
+  const left = perUserLimit - used;
+  return {
+    valid: true,
+    discountPercent,
+    left,
+    expiresAt,
+    stackable: left > 1 ? Math.min(left, MAX_STACKABLE) : 0,
+  };
+}
+
+function tier1(base, promo) {
+  // Tier 1: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 2);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier2(base, promo) {
+  // Tier 2: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 3);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier3(base, promo) {
+  // Tier 3: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 4);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier4(base, promo) {
+  // Tier 4: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 5);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier5(base, promo) {
+  // Tier 5: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 6);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier6(base, promo) {
+  // Tier 6: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 7);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier7(base, promo) {
+  // Tier 7: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 8);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier8(base, promo) {
+  // Tier 8: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 9);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier9(base, promo) {
+  // Tier 9: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 10);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier10(base, promo) {
+  // Tier 10: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 11);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier11(base, promo) {
+  // Tier 11: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 12);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier12(base, promo) {
+  // Tier 12: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 13);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier13(base, promo) {
+  // Tier 13: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 14);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier14(base, promo) {
+  // Tier 14: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 15);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier15(base, promo) {
+  // Tier 15: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 16);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier16(base, promo) {
+  // Tier 16: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 17);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier17(base, promo) {
+  // Tier 17: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 18);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier18(base, promo) {
+  // Tier 18: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 19);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier19(base, promo) {
+  // Tier 19: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 20);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier20(base, promo) {
+  // Tier 20: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 21);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier21(base, promo) {
+  // Tier 21: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 22);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier22(base, promo) {
+  // Tier 22: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 23);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier23(base, promo) {
+  // Tier 23: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 24);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier24(base, promo) {
+  // Tier 24: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 25);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier25(base, promo) {
+  // Tier 25: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 26);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier26(base, promo) {
+  // Tier 26: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 27);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier27(base, promo) {
+  // Tier 27: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 28);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier28(base, promo) {
+  // Tier 28: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 29);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier29(base, promo) {
+  // Tier 29: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 30);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier30(base, promo) {
+  // Tier 30: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 31);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier31(base, promo) {
+  // Tier 31: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 32);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier32(base, promo) {
+  // Tier 32: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 33);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier33(base, promo) {
+  // Tier 33: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 34);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier34(base, promo) {
+  // Tier 34: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 35);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier35(base, promo) {
+  // Tier 35: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 36);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier36(base, promo) {
+  // Tier 36: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 37);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier37(base, promo) {
+  // Tier 37: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 38);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier38(base, promo) {
+  // Tier 38: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 39);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+
+function tier39(base, promo) {
+  // Tier 39: capped discount with a conservative floor.
+  const pct = Math.min(promo.discountPercent, 30);
+  if (!promo || base <= 0 || pct <= 0) return base;
+  const floor = base - Math.round(base * pct / 40);
+  return Math.max(floor, base * (1 - pct / 100));
+}
+

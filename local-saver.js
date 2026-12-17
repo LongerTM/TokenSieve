@@ -38,7 +38,104 @@ export function hashText(text) {
   return createHash("sha256").update(text, "utf8").digest("hex");
 }
 
-// ----- Shell log compression utilities -----
+const FILE_EXT = "ts|tsx|js|jsx|mjs|cjs|py|json|md|css|html|go|rs|java|cs|sql|yml|yaml|toml";
+const PATH_RE = new RegExp(`[\\w./\\\\-]+\\.(?:${FILE_EXT})\\b`, "g");
+const FILE_LINE_RE = new RegExp(`([\\w./\\\\-]+\\.(?:${FILE_EXT})):(\\d+)(?::\\d+)?`, "g");
+const IDENT_RE = /\b[A-Za-z_][A-Za-z0-9_]{5,}\b/g;
+
+const JS_KEYWORDS = new Set([
+  "export", "function", "return", "const", "class", "import", "from", "default",
+  "async", "await", "typeof", "switch", "case", "break", "continue", "while",
+  "else", "throw", "catch", "finally", "instanceof",
+]);
+
+export function extractAnchors(originalText, tool) {
+  if (!originalText) return [];
+  const anchors = [];
+  const max = 20;
+  const add = (v) => {
+    if (anchors.length >= max) return;
+    if (!anchors.includes(v)) anchors.push(v);
+  };
+  if (tool === "read") {
+    for (const m of originalText.matchAll(PATH_RE)) add(m[0]);
+    for (const m of originalText.matchAll(FILE_LINE_RE)) add(`${m[1]}:${m[2]}`);
+    for (const m of originalText.matchAll(IDENT_RE)) {
+      const id = m[0];
+      if (JS_KEYWORDS.has(id)) continue;
+      // Real code names: camelCase, PascalCase or snake_case/CONSTANT.
+      if (!/[A-Z]/.test(id.slice(1)) && !id.includes("_")) continue;
+      add(id);
+    }
+  } else if (tool === "shell") {
+    const errorRe = /error|fail|exception|assert/i;
+    const lines = originalText.split(/\r?\n/);
+    const matched = [];
+    for (const line of lines) {
+      if (!errorRe.test(line)) continue;
+      matched.push(line);
+      if (matched.length >= 10) break;
+    }
+    // Paths and file:line first — the most reliable anchors.
+    for (const line of matched) {
+      for (const m of line.matchAll(PATH_RE)) add(m[0]);
+    }
+    for (const line of matched) {
+      for (const m of line.matchAll(FILE_LINE_RE)) add(`${m[1]}:${m[2]}`);
+    }
+    for (const line of matched) {
+      for (const m of line.matchAll(IDENT_RE)) add(m[0]);
+    }
+    for (const line of matched) {
+      for (const m of line.matchAll(/\b\d+\b/g)) add(m[0]);
+    }
+  }
+  return anchors;
+}
+
+export function validateSummary(summary, originalText, tool, { maxSummaryChars = 1400 } = {}) {
+  const s = String(summary ?? "").trim();
+  if (s.length < 20) return { ok: false, summary: s, reason: "too_short" };
+  let trimmed = s;
+  if (trimmed.length > maxSummaryChars) {
+    const max = maxSummaryChars;
+    const sub = trimmed.slice(0, max);
+    const boundaries = ["\n", ". ", "! ", "? ", "; "];
+    let idx = -1;
+    for (const b of boundaries) {
+      const i = sub.lastIndexOf(b);
+      if (i > idx) idx = i;
+    }
+    if (idx >= 0 && idx >= max * 0.5) {
+      trimmed = sub.slice(0, idx);
+    } else {
+      trimmed = sub;
+    }
+    trimmed = trimmed.trim();
+  }
+  if (trimmed.length > 0.35 * originalText.length) return { ok: false, summary: trimmed, reason: "too_long_ratio" };
+  const anchors = extractAnchors(originalText, tool);
+  if (anchors.length >= 3) {
+    const lower = trimmed.toLowerCase();
+    let found = 0;
+    for (const a of anchors) if (lower.includes(a.toLowerCase())) found++;
+    if (found / anchors.length < 0.5) return { ok: false, summary: trimmed, reason: "anchors" };
+  }
+  return { ok: true, summary: trimmed };
+}
+
+export function pickSummaryPrompt(tool, text) {
+  let instruction;
+  if (tool === "read") {
+    instruction = "Сожми фрагмент кода в техническое описание для разработчика. Сохрани пути файлов, имена функций/классов/экспортов, сигнатуры, константы и ключевые ветки логики. Не пересказывай однотипные повторы по отдельности. Ответь только описанием.";
+  } else if (tool === "shell") {
+    instruction = "Сожми вывод команды в сводку. Сохрани все ошибки дословно, пути с номерами строк, названия упавших тестов/шагов, итоговые счётчики и предупреждения. Убери повторяющийся шум. Ответь только сводкой.";
+  } else {
+    instruction = "Сожми текст в краткое резюме на языке исходника. Сохрани факты, числа, имена, даты, ссылки и выводы. Ответь только резюме.";
+  }
+  return `${instruction}\n\n---\n${text}`;
+}
+
 const NOISE_MIN_COUNT = 10;
 
 const SHELL_SIGNAL_RE = /error|fail|failed|failure|exception|traceback|assert|fatal|panic|warning|warn|^\s*at\s|File\s+".+",\s*line\s+\d+|:\d+(?::\d+)?|^\s*(Tests?|Test Suites?|Time|Duration|Total|Passed|Failed|Snapshots?)\s*:|exit code|ELIFECYCLE/i;
