@@ -602,4 +602,103 @@ export async function ollamaChat(baseUrl, model, prompt, { timeoutMs = 120000, n
   }
 }
 
+// ---------- Tool-result helpers ----------
+
+export function getToolResultText(part) {
+  if (part?.type !== "tool-result") return null;
+  if (typeof part.result === "string") return part.result;
+  if (typeof part.result === "object" && part.result !== null) {
+    if (typeof part.result.value === "string") return part.result.value;
+    if (typeof part.result.text === "string") return part.result.text;
+  }
+  if (Array.isArray(part.result)) {
+    const texts = [];
+    for (const p of part.result) {
+      if (p && typeof p === "object" && p.type === "text" && typeof p.text === "string") {
+        texts.push(p.text);
+      }
+    }
+    if (texts.length > 0) return texts.join("\n");
+  }
+  return null;
+}
+
+export function setToolResultText(part, text) {
+  if (part?.type !== "tool-result" || !part.result) return false;
+  if (typeof part.result === "string") {
+    part.result = text;
+    return true;
+  }
+  if (typeof part.result === "object" && part.result !== null) {
+    if (typeof part.result.value === "string") {
+      part.result = { ...part.result, value: text };
+      return true;
+    }
+    if (typeof part.result.text === "string") {
+      part.result = { ...part.result, text };
+      return true;
+    }
+  }
+  if (Array.isArray(part.result)) {
+    const textParts = [];
+    for (let i = 0; i < part.result.length; i++) {
+      if (part.result[i] && typeof part.result[i] === "object" && part.result[i].type === "text" && typeof part.result[i].text === "string") {
+        textParts.push(i);
+      }
+    }
+    if (textParts.length > 0) {
+      part.result[textParts[0]].text = text;
+      for (let i = textParts.length - 1; i >= 1; i--) {
+        part.result.splice(textParts[i], 1);
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+// ---------- Context rewrite ----------
+
+export function rewriteContext(messages, cache, { keepRecentTurns = 3, contextMinChars = 3000, sessionID = null, target = null } = {}) {
+  if (target?.providerID === "ollama") return { changed: 0, events: [] };
+  
+  let cutIndex;
+  let assistantCount = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === "assistant") {
+      assistantCount++;
+      if (assistantCount === keepRecentTurns) {
+        cutIndex = i;
+        break;
+      }
+    }
+  }
+  
+  if (cutIndex === undefined || assistantCount < keepRecentTurns) return { changed: 0, events: [] };
+  
+  const events = [];
+  for (let i = 0; i < cutIndex; i++) {
+    const m = messages[i];
+    if (!m?.content || !Array.isArray(m.content)) continue;
+    
+    for (const part of m.content) {
+      const text = getToolResultText(part);
+      if (text && text.length >= contextMinChars) {
+        const hash = hashText(text);
+        const entry = cache.get(hash);
+        
+        if (entry && entry.summary && !entry.failure) {
+          const newText = entry.summary + "\n\n[local-saver: сжато локальной моделью " + entry.model + "; оригинал " + text.length + " симв. → " + entry.summary.length + " симв.]";
+          
+          if (setToolResultText(part, newText)) {
+            events.push({ hash, before: text.length, after: newText.length, model: entry.model, sessionID });
+          }
+        }
+      }
+    }
+  }
+  
+  return { changed: events.length, events };
+}
+
 export default { id: "local-saver", async setup(ctx) {} };
