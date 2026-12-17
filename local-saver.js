@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
 
 export const DEFAULTS = Object.freeze({
   enabled: true,
@@ -250,6 +252,239 @@ export function applyRulesToEvent(ev, config) {
     }
   }
   return { changed: changedAny, before: beforeSum, after: afterSum };
+}
+
+// ---------- CacheStore ----------
+
+export class CacheStore {
+  constructor(filePath, { maxEntries = 2000 } = {}) {
+    this.filePath = filePath;
+    this.maxEntries = maxEntries;
+    this.map = new Map();
+  }
+
+  get size() {
+    return this.map.size;
+  }
+
+  load() {
+    this.map.clear();
+    if (!existsSync(this.filePath)) return;
+    let raw;
+    try {
+      raw = readFileSync(this.filePath, "utf8");
+    } catch {
+      return;
+    }
+    for (const line of raw.split("\n")) {
+      const t = line.trim();
+      if (!t) continue;
+      let obj;
+      try {
+        obj = JSON.parse(t);
+      } catch {
+        continue;
+      }
+      if (!obj || typeof obj !== "object" || typeof obj.hash !== "string") continue;
+      this.map.set(obj.hash, obj);
+    }
+    this.evict();
+  }
+
+  get(hash) {
+    return this.map.get(hash);
+  }
+
+  set(entry) {
+    if (!entry || typeof entry !== "object" || typeof entry.hash !== "string") return;
+    this.map.set(entry.hash, entry);
+    this.persist(entry);
+    this.evict();
+  }
+
+  evict() {
+    while (this.map.size > this.maxEntries) {
+      const oldest = this.map.keys().next();
+      if (oldest.done) break;
+      this.map.delete(oldest.value);
+    }
+  }
+
+  persist(entry) {
+    try {
+      mkdirSync(dirname(this.filePath), { recursive: true });
+      appendFileSync(this.filePath, JSON.stringify(entry) + "\n");
+    } catch {
+      // запись не должна ломать вызывающий код
+    }
+  }
+}
+
+// ---------- Ledger ----------
+
+export class Ledger {
+  constructor(filePath) {
+    this.filePath = filePath;
+  }
+
+  append(event) {
+    if (!event || typeof event !== "object") return;
+    const e = { ...event };
+    e.t = new Date().toISOString();
+    try {
+      mkdirSync(dirname(this.filePath), { recursive: true });
+      appendFileSync(this.filePath, JSON.stringify(e) + "\n");
+    } catch {
+      // журнал недоступен — событие остаётся в памяти
+    }
+    return e;
+  }
+
+  readAll() {
+    if (!existsSync(this.filePath)) return [];
+    let raw;
+    try {
+      raw = readFileSync(this.filePath, "utf8");
+    } catch {
+      return [];
+    }
+    const out = [];
+    for (const line of raw.split("\n")) {
+      const t = line.trim();
+      if (!t) continue;
+      try {
+        out.push(JSON.parse(t));
+      } catch {
+        // битая строка пропускается
+      }
+    }
+    return out;
+  }
+}
+
+// ---------- Агрегация ledger ----------
+
+const toNum = (v) => (typeof v === "number" && isFinite(v) ? v : 0);
+
+export function aggregateLedger(entries, { sessionID = null } = {}) {
+  const agg = {
+    rulesCount: 0,
+    rulesBefore: 0,
+    rulesAfter: 0,
+    llmOk: 0,
+    llmFail: 0,
+    llmMsSum: 0,
+    llmMsCount: 0,
+    skipCounts: {},
+    subCount: 0,
+    subBefore: 0,
+    subAfter: 0,
+    pullOk: 0,
+    pullFail: 0,
+  };
+  let llmBefore = 0;
+  let llmAfter = 0;
+  for (const ev of Array.isArray(entries) ? entries : []) {
+    if (!ev || typeof ev !== "object") continue;
+    if (sessionID != null && ev.sessionID !== sessionID) continue;
+    switch (ev.type) {
+      case "rules":
+        agg.rulesCount += 1;
+        agg.rulesBefore += toNum(ev.before);
+        agg.rulesAfter += toNum(ev.after);
+        break;
+      case "llm":
+        if (ev.ok === true) agg.llmOk += 1; else agg.llmFail += 1;
+        if (ev.ok === true) {
+          llmBefore += toNum(ev.before);
+          llmAfter += toNum(ev.after);
+        }
+        if (typeof ev.ms === "number" && isFinite(ev.ms)) {
+          agg.llmMsSum += ev.ms;
+          agg.llmMsCount += 1;
+        }
+        break;
+      case "skip":
+        const reason = ev.reason;
+        if (typeof reason === "string") agg.skipCounts[reason] = (agg.skipCounts[reason] || 0) + 1;
+        break;
+      case "substituted":
+        agg.subCount += 1;
+        agg.subBefore += toNum(ev.before);
+        agg.subAfter += toNum(ev.after);
+        break;
+      case "pull":
+        if (ev.ok === true) agg.pullOk += 1; else agg.pullFail += 1;
+        break;
+    }
+  }
+  // Суммы символов LLM-хвостов нужны formatStats, но не входят в публичный список полей агрегата.
+  Object.defineProperty(agg, "llmBefore", { value: llmBefore, enumerable: false });
+  Object.defineProperty(agg, "llmAfter", { value: llmAfter, enumerable: false });
+  return agg;
+}
+
+// ---------- Формат статистики ----------
+
+const RULES_TOOL = "shell";
+
+const approxTokens = (chars) => {
+  if (typeof chars !== "number" || !isFinite(chars) || chars <= 0) return 0;
+  return Math.round(chars / 4);
+};
+
+const modelStateText = (ms) => {
+  if (!ms || typeof ms !== "object") return "missing";
+  switch (ms.state) {
+    case "ready": return "ready";
+    case "missing": return "missing";
+    case "error": return "error";
+    case "pulling": return `pulling ${toNum(ms.percent)} %`;
+    default: return "missing";
+  }
+};
+
+export function formatStats(agg, opts = {}) {
+  const o = opts || {};
+  const a = agg || {};
+  const model = o.model !== undefined ? o.model : DEFAULTS.model;
+  const qualityModel = o.qualityModel !== undefined ? o.qualityModel : DEFAULTS.qualityModel;
+  const qualityMode = o.qualityMode !== undefined ? o.qualityMode : DEFAULTS.qualityMode;
+  const modelStates = Array.isArray(o.modelStates) ? o.modelStates : [];
+
+  const rulesCount = toNum(a.rulesCount);
+  const rulesBefore = toNum(a.rulesBefore);
+  const rulesAfter = toNum(a.rulesAfter);
+  const subCount = toNum(a.subCount);
+  const subBefore = toNum(a.subBefore);
+  const subAfter = toNum(a.subAfter);
+  const llmOk = toNum(a.llmOk);
+  const llmFail = toNum(a.llmFail);
+  const llmMsSum = toNum(a.llmMsSum);
+  const llmMsCount = toNum(a.llmMsCount);
+  const llmSaved = toNum(a.llmBefore) - toNum(a.llmAfter);
+  const avgMs = llmMsCount > 0 ? llmMsSum / llmMsCount : 0;
+
+  const skipCounts = a.skipCounts && typeof a.skipCounts === "object" ? a.skipCounts : {};
+  const skipForeign = toNum(skipCounts.foreign_model);
+  const skipNotReady = toNum(skipCounts.model_not_ready);
+
+  const lines = [];
+  lines.push(`Правила (${RULES_TOOL}): ${rulesCount} результатов, ${rulesBefore} → ${rulesAfter} симв. (≈ ${approxTokens(rulesBefore + rulesAfter)} токенов)`);
+  lines.push(`LLM-выжимки: ok ${llmOk} / fail ${llmFail}, средняя задержка ${Math.round(avgMs)} мс, сэкономлено ${llmSaved} симв. (≈ ${approxTokens(llmSaved)} токенов)`);
+  lines.push(`Подмены в истории: ${subCount} результатов, ${subBefore} → ${subAfter} симв. (≈ ${approxTokens(subBefore + subAfter)} токенов)`);
+  lines.push(`Пропуски: чужая модель ${skipForeign}, модель не готова ${skipNotReady}`);
+  const st = modelStates.find((m) => m && m.model === model);
+  lines.push(`Модель: ${model} (${st ? modelStateText(st) : "missing"}), quality: ${qualityModel} (${qualityMode})`);
+  for (const ms of modelStates) {
+    if (!ms || typeof ms !== "object") continue;
+    if (ms.state === "pulling") {
+      lines.push(`Загрузка модели: ${ms.model} ${toNum(ms.percent)} %`);
+    } else if (ms.state === "missing") {
+      lines.push(`Установите модель: ollama pull ${ms.model}`);
+    }
+  }
+  return lines.join("\n");
 }
 
 export default { id: "local-saver", async setup(ctx) {} };
