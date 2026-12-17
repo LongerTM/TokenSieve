@@ -48,3 +48,14 @@ test("applyRulesToEvent touches only text parts of completed shell events", () =
   const readEv = { tool: "read", status: "completed", result: { content: [{ type: "text", text: log }] } };
   assert.equal(applyRulesToEvent(readEv, { rulesMinChars: 1500, rulesMaxChars: 6000 }).changed, false);
 });
+
+// add a new test for long error log
+
+test("maxChars enforcement and error inclusion", () => {
+  const longError = Array.from({ length: 200 }, (_, i) => `Error: something failed at step ${i} with lots of padding text...`).join("\n");
+  const noise = Array.from({ length: 200 }, (_, i) => `progress step ${i} ok`).join("\n");
+  const logLong = longError + "\n" + noise;
+  const r = compressShell(logLong, { minChars: 1500, maxChars: 6000 });
+  assert.ok(r.text.length <= 6000, `len=${r.text.length}`);
+  assert.ok(r.text.includes("Error: something failed at step 0"), "error line missing");
+});

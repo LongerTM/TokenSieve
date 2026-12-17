@@ -41,10 +41,7 @@ export function hashText(text) {
 // ----- Shell log compression utilities -----
 const NOISE_MIN_COUNT = 10;
 
-const SHELL_SIGNAL_RE = new RegExp(
-  "error|fail|failed|failure|exception|traceback|assert|fatal|panic|warning|warn|\\s*at\\s|File\\s.+\\,\\sline\\s\\d+|\\:\\d+(?::\\d+)?|\\s*(Tests?|Test Suites?|Time|Duration|Total|Passed|Failed|Snapshots?)\\s*:|exit code|ELIFECYCLE",
-  "i"
-);
+const SHELL_SIGNAL_RE = /error|fail|failed|failure|exception|traceback|assert|fatal|panic|warning|warn|^\s*at\s|File\s+".+",\s*line\s+\d+|:\d+(?::\d+)?|^\s*(Tests?|Test Suites?|Time|Duration|Total|Passed|Failed|Snapshots?)\s*:|exit code|ELIFECYCLE/i;
 
 export function compressShell(text, { minChars = 1500, maxChars = 6000 } = {}) {
   const before = text ? text.length : 0;
@@ -111,15 +108,17 @@ export function compressShell(text, { minChars = 1500, maxChars = 6000 } = {}) {
     if (signalText.length > maxChars) {
       signalText = signalText.slice(0, maxChars);
     }
-    const remaining = maxChars - signalText.length;
+    // Build final text within maxChars budget including marker and separators
+    const marker = `[local-saver: показано ${signalLines.length} из ${resultLines.length} строк]`;
+    const bodyBudget = Math.max(0, maxChars - marker.length - 2);
+    const signalBudget = bodyBudget;
+    const finalSignalText = signalText.slice(0, Math.max(0, signalBudget));
+    const middleBudget = Math.max(0, bodyBudget - finalSignalText.length);
     const prefixLines = resultLines.slice(0, 2);
     const suffixLines = resultLines.slice(-3);
     const middleLines = prefixLines.concat(suffixLines);
-    let middlePart = middleLines.join("\n");
-    if (middlePart.length > remaining) {
-      middlePart = middlePart.slice(0, remaining);
-    }
-    newTextRes = signalText + "\n" + middlePart + "\n[local-saver: показано " + signalLines.length + " из " + resultLines.length + " строк]";
+    const middlePart = middleLines.join("\n").slice(0, middleBudget);
+    newTextRes = finalSignalText + "\n" + middlePart + "\n" + marker;
   }
   if (newTextRes.length > 0.7 * before) {
     return { text, changed: false, before, after: before, droppedLines: 0, totalLines };
