@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { homedir } from "node:os";
 
 export const DEFAULTS = Object.freeze({
   enabled: true,
@@ -701,4 +702,374 @@ export function rewriteContext(messages, cache, { keepRecentTurns = 3, contextMi
   return { changed: events.length, events };
 }
 
-export default { id: "local-saver", async setup(ctx) {} };
+// ---------- Runtime, Queue, Worker, Hooks ----------
+
+const NEVER_TOOLS = new Set(["edit", "write", "apply_patch", "applypatch", "patch", "localsaver"]);
+
+function loadConfigFile(path) {
+  if (!existsSync(path)) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify(DEFAULTS, null, 2));
+    return {};
+  }
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+function collectResultText(ev) {
+  if (!ev?.result?.content || !Array.isArray(ev.result.content)) return "";
+  const texts = [];
+  for (const part of ev.result.content) {
+    if (part.type === "text" && typeof part.text === "string") {
+      texts.push(part.text);
+    }
+  }
+  return texts.join("\n");
+}
+
+export function createRuntime({ config, dataDir, fetchImpl = fetch, onLog = () => {} }) {
+  config = mergeConfig(config || {});
+  mkdirSync(dataDir, { recursive: true });
+
+  const configPath = join(dataDir, "config.json");
+  if (!existsSync(configPath)) {
+    writeFileSync(configPath, JSON.stringify(DEFAULTS, null, 2));
+  }
+
+  const cachePath = join(dataDir, "cache.jsonl");
+  const ledgerPath = join(dataDir, "ledger.jsonl");
+  const cache = new CacheStore(cachePath);
+  cache.load();
+  const ledger = new Ledger(ledgerPath);
+  const modelStates = new Map();
+  for (const m of [config.model, config.qualityModel]) {
+    modelStates.set(m, { state: "missing" });
+  }
+
+  const substitutedKeys = new Set();
+  for (const entry of ledger.readAll()) {
+    if (entry.type === "substituted") {
+      substitutedKeys.add(`${entry.sessionID}:${entry.hash}`);
+    }
+  }
+
+  const logPath = join(dataDir, "local-saver.log");
+  const log = (event, data = {}) => {
+    try {
+      onLog(event, data);
+      const line = JSON.stringify({ t: new Date().toISOString(), event, ...data }) + "\n";
+      appendFileSync(logPath, line, "utf8");
+    } catch {}
+  };
+
+  const queue = [];
+  const queuedHashes = new Set();
+  let draining = false;
+  let drainingPromise = null;
+
+  const summarize = async (job) => {
+    const useQuality = config.qualityMode === "always" && job.tool === "read";
+    const primary = useQuality ? config.qualityModel : config.model;
+
+    const state = modelStates.get(primary);
+    if (state?.state !== "ready") {
+      ledger.append({ type: "skip", sessionID: job.sessionID, reason: "model_not_ready" });
+      log("skip", { sessionID: job.sessionID, reason: "model_not_ready" });
+      return null;
+    }
+
+    try {
+      const ps = await ollamaPs(config.ollamaUrl, fetchImpl);
+      const d = decideLlmCall(ps, primary, config.respectOtherModels);
+      if (!d.allow) {
+        ledger.append({ type: "skip", sessionID: job.sessionID, reason: d.reason });
+        log("skip", { sessionID: job.sessionID, reason: d.reason });
+        return null;
+      }
+
+      const prompt = pickSummaryPrompt(job.tool, job.text);
+      const res = await ollamaChat(config.ollamaUrl, primary, prompt, {
+        timeoutMs: config.llmTimeoutMs,
+        fetchImpl,
+      });
+
+      const v = validateSummary(res.content, job.text, job.tool, {
+        maxSummaryChars: config.maxSummaryChars,
+      });
+
+      let usedModel = primary;
+      if (!v.ok && primary === config.model && config.qualityMode === "auto") {
+        const qualityState = modelStates.get(config.qualityModel);
+        if (qualityState?.state === "ready") {
+          const qualityPs = await ollamaPs(config.ollamaUrl, fetchImpl);
+          const qualityD = decideLlmCall(qualityPs, config.qualityModel, config.respectOtherModels);
+          if (qualityD.allow) {
+            usedModel = config.qualityModel;
+            const qualityRes = await ollamaChat(config.ollamaUrl, config.qualityModel, prompt, {
+              timeoutMs: config.llmTimeoutMs,
+              fetchImpl,
+            });
+            const qualityV = validateSummary(qualityRes.content, job.text, job.tool, {
+              maxSummaryChars: config.maxSummaryChars,
+            });
+            if (qualityV.ok) {
+              v.ok = true;
+              v.summary = qualityV.summary;
+            }
+          }
+        }
+      }
+
+      if (v.ok) {
+        const entry = {
+          hash: job.hash,
+          sessionID: job.sessionID,
+          tool: job.tool,
+          before: job.text.length,
+          after: v.summary.length,
+          model: usedModel,
+          ms: res.ms,
+          summary: v.summary,
+        };
+        ledger.append({ type: "llm", ...entry, ok: true });
+        cache.set(entry);
+      } else {
+        const entry = {
+          hash: job.hash,
+          sessionID: job.sessionID,
+          tool: job.tool,
+          before: job.text.length,
+          after: 0,
+          model: usedModel,
+          ms: res.ms,
+          failure: v.reason,
+        };
+        ledger.append({ type: "llm", ...entry, ok: false, reason: v.reason });
+        cache.set(entry);
+      }
+    } catch (err) {
+      const isTimeout = err.message.includes("timeout");
+      ledger.append({
+        type: "llm",
+        sessionID: job.sessionID,
+        tool: job.tool,
+        hash: job.hash,
+        before: job.text.length,
+        after: 0,
+        model: primary,
+        ms: 0,
+        ok: false,
+        reason: isTimeout ? "timeout" : "error",
+      });
+      log("llm_error", { err: String(err) });
+    } finally {
+      queuedHashes.delete(job.hash);
+    }
+  };
+
+  const drain = async () => {
+    if (draining) return drainingPromise;
+    drainingPromise = (async () => {
+      draining = true;
+      try {
+        while (queue.length > 0) {
+          const job = queue.shift();
+          await summarize(job);
+        }
+      } finally {
+        draining = false;
+        drainingPromise = null;
+      }
+    })();
+    return drainingPromise;
+  };
+
+  const handleExecuteAfter = async (ev) => {
+    try {
+      if (!config.enabled) return;
+
+      const rules = applyRulesToEvent(ev, config);
+      if (rules.changed) {
+        ledger.append({
+          type: "rules",
+          sessionID: ev.sessionID,
+          tool: ev.tool,
+          before: rules.before,
+          after: rules.after,
+        });
+      }
+
+      if (ev.status !== "completed") return;
+
+      const full = collectResultText(ev);
+      if (full.length < config.llmMinChars) return;
+      if (NEVER_TOOLS.has(ev.tool) || ev.tool.startsWith("localsaver")) return;
+
+      const hash = hashText(full);
+      if (cache.get(hash) || queuedHashes.has(hash)) return;
+
+      queue.push({ hash, sessionID: ev.sessionID, tool: ev.tool, text: full });
+      queuedHashes.add(hash);
+      drain();
+    } catch (err) {
+      log("handleExecuteAfter_error", { err: String(err) });
+    }
+  };
+
+  const handleContext = (ev) => {
+    try {
+      const r = rewriteContext(ev.messages, cache, {
+        keepRecentTurns: config.keepRecentTurns,
+        contextMinChars: config.contextMinChars,
+        sessionID: ev.sessionID,
+        target: ev.model,
+      });
+
+      for (const e of r.events) {
+        const key = ev.sessionID + ":" + e.hash;
+        if (!substitutedKeys.has(key)) {
+          substitutedKeys.add(key);
+          ledger.append({ type: "substituted", ...e });
+        }
+      }
+
+      if (r.changed > 0) {
+        log("context", { changed: r.changed });
+      }
+    } catch (err) {
+      log("handleContext_error", { err: String(err) });
+    }
+  };
+
+  const stats = (scope, sessionID) => {
+    const agg = aggregateLedger(ledger.readAll(), { sessionID: scope === "all" ? null : sessionID });
+    return formatStats(agg, {
+      model: config.model,
+      qualityModel: config.qualityModel,
+      qualityMode: config.qualityMode,
+      modelStates: modelStatus(),
+    });
+  };
+
+  const modelStatus = () => {
+    return Array.from(modelStates.entries()).map(([model, state]) => ({ model, ...state }));
+  };
+
+  const pull = async (which) => {
+    const models = which === "base" ? [config.model] : which === "quality" ? [config.qualityModel] : [config.model, config.qualityModel];
+    const results = [];
+    for (const model of models) {
+      const state = modelStates.get(model);
+      if (state?.state === "ready") {
+        results.push({ model, state: "ready" });
+        continue;
+      }
+
+      state.state = "pulling";
+      const result = await ensureModel({
+        baseUrl: config.ollamaUrl,
+        model,
+        fetchImpl,
+        onProgress: (p) => {
+          state.percent = p.percent;
+          state.state = "pulling";
+        },
+      });
+
+      state.state = result.state === "ready" ? "ready" : "error";
+      state.error = result.error;
+
+      ledger.append({
+        type: "pull",
+        model,
+        ok: result.state === "ready",
+        ms: 0,
+        error: result.error,
+      });
+      log("pull", { model, ok: result.state === "ready", error: result.error });
+      results.push({ model, state: result.state, error: result.error });
+    }
+    return results;
+  };
+
+  const ensureModels = async () => {
+    const run = async (model) => {
+      const state = modelStates.get(model);
+      if (state?.state !== "ready") {
+        try {
+          const result = await ensureModel({
+            baseUrl: config.ollamaUrl,
+            model,
+            fetchImpl,
+            onProgress: (p) => {
+              state.percent = p.percent;
+              state.state = "pulling";
+            },
+          });
+          state.state = result.state === "ready" ? "ready" : "error";
+          state.error = result.error;
+          ledger.append({
+            type: "pull",
+            model,
+            ok: result.state === "ready",
+            ms: 0,
+            error: result.error,
+          });
+          log("pull", { model, ok: result.state === "ready", error: result.error });
+        } catch (err) {
+          log("ensure_error", { err: String(err) });
+        }
+      }
+    };
+
+    if (config.autoPull) {
+      await run(config.model);
+    }
+    if (config.autoPullQuality || config.qualityMode === "always") {
+      await run(config.qualityModel);
+    }
+  };
+
+  const dispose = () => {
+    queue.length = 0;
+    queuedHashes.clear();
+  };
+
+  const idle = () => drainingPromise ?? Promise.resolve();
+
+  return {
+    config,
+    cache,
+    ledger,
+    modelStates,
+    log,
+    handleExecuteAfter,
+    handleContext,
+    summarize,
+    idle,
+    stats,
+    modelStatus,
+    pull,
+    ensureModels,
+    dispose,
+  };
+}
+
+export default { id: "local-saver", async setup(ctx) {
+  try {
+    const dataDir = join(homedir(), ".config", "opencode", "local-saver");
+    const configPath = join(dataDir, "config.json");
+    const config = mergeConfig(loadConfigFile(configPath));
+    const runtime = createRuntime({ config, dataDir });
+    runtime.ensureModels();
+    await ctx.tool.hook("execute.after", (ev) => runtime.handleExecuteAfter(ev));
+    await ctx.session.hook("context", (ev) => runtime.handleContext(ev));
+    // Task 8: registerUi(ctx, runtime) not implemented yet
+    return () => runtime.dispose();
+  } catch (err) {
+    return () => {};
+  }
+} };
