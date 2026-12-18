@@ -888,6 +888,7 @@ export function createRuntime({ config, dataDir, fetchImpl = fetch, onLog = () =
   };
 
   const handleExecuteAfter = async (ev) => {
+    const started = Date.now();
     try {
       if (!config.enabled) return;
 
@@ -916,10 +917,13 @@ export function createRuntime({ config, dataDir, fetchImpl = fetch, onLog = () =
       drain();
     } catch (err) {
       log("handleExecuteAfter_error", { err: String(err) });
+    } finally {
+      log("execute_after", { tool: ev?.tool, hook_ms: Date.now() - started });
     }
   };
 
   const handleContext = (ev) => {
+    const started = Date.now();
     try {
       const r = rewriteContext(ev.messages, cache, {
         keepRecentTurns: config.keepRecentTurns,
@@ -936,9 +940,7 @@ export function createRuntime({ config, dataDir, fetchImpl = fetch, onLog = () =
         }
       }
 
-      if (r.changed > 0) {
-        log("context", { changed: r.changed });
-      }
+      log("context", { changed: r.changed, hook_ms: Date.now() - started });
     } catch (err) {
       log("handleContext_error", { err: String(err) });
     }
@@ -1058,16 +1060,106 @@ export function createRuntime({ config, dataDir, fetchImpl = fetch, onLog = () =
   };
 }
 
+export function parseCommand(text) {
+  const parts = String(text ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (parts.length === 0 || (parts.length === 1 && parts[0] === "session")) {
+    return { action: "stats", scope: "session" };
+  }
+  if (parts.length === 1 && parts[0] === "all") {
+    return { action: "stats", scope: "all" };
+  }
+  if (parts[0] === "pull") {
+    if (parts.length === 1) return { action: "pull", which: "base" };
+    if (parts.length === 2 && ["base", "quality", "all"].includes(parts[1])) {
+      return { action: "pull", which: parts[1] };
+    }
+    return { action: "help" };
+  }
+  return { action: "help" };
+}
+
+export function formatHelp() {
+  return [
+    "/localsaver [session|all] — показать статистику экономии",
+    "/localsaver pull [base|quality|all] — скачать модели Ollama",
+    "/localsaver help — эта справка",
+  ].join("\n");
+}
+
+export async function registerUi(ctx, runtime, { log = () => {} } = {}) {
+  try {
+    if (ctx?.tool?.transform) {
+      await ctx.tool.transform((editor) => editor.add({
+        name: "stats",
+        description: "Show local-saver statistics: chars and estimated tokens saved by compression (scope: session or all).",
+        input: {
+          type: "object",
+          properties: {
+            scope: { type: "string", enum: ["session", "all"] },
+          },
+        },
+        options: { namespace: "localsaver", codemode: false },
+        execute: async (input, tctx) => ({
+          content: runtime.stats(input?.scope === "all" ? "all" : "session", tctx?.sessionID ?? null),
+        }),
+      }));
+    }
+  } catch (err) {
+    log("ui_error", { err: String(err) });
+  }
+
+  try {
+    if (ctx?.command?.transform) {
+      await ctx.command.transform(({ add }) => add({
+        name: "localsaver",
+        description: "LocalSaver: statistics and model downloads",
+        execute: async (arg) => {
+          try {
+            const cmd = parseCommand(arg?.prompt?.text ?? "");
+            let text;
+            if (cmd.action === "stats") {
+              text = runtime.stats(cmd.scope, arg?.sessionID ?? null);
+            } else if (cmd.action === "pull") {
+              text = `Запускаю загрузку: ${cmd.which}…`;
+              await ctx.session.synthetic({
+                sessionID: arg?.sessionID,
+                text,
+                description: "LocalSaver",
+              });
+              const res = await runtime.pull(cmd.which);
+              text = "LocalSaver pull: " + res
+                .map((r) => `${r.model} — ${r.state}${r.error ? " (" + r.error + ")" : ""}`)
+                .join("; ");
+            } else {
+              text = formatHelp();
+            }
+            await ctx.session.synthetic({
+              sessionID: arg?.sessionID,
+              text,
+              description: "LocalSaver stats",
+            });
+          } catch (err) {
+            log("ui_error", { err: String(err) });
+          }
+        },
+      }));
+    }
+  } catch (err) {
+    log("ui_error", { err: String(err) });
+  }
+}
+
 export default { id: "local-saver", async setup(ctx) {
   try {
     const dataDir = join(homedir(), ".config", "opencode", "local-saver");
     const configPath = join(dataDir, "config.json");
     const config = mergeConfig(loadConfigFile(configPath));
     const runtime = createRuntime({ config, dataDir });
+    runtime.log("setup", { model: config.model, dataDir });
     runtime.ensureModels();
     await ctx.tool.hook("execute.after", (ev) => runtime.handleExecuteAfter(ev));
     await ctx.session.hook("context", (ev) => runtime.handleContext(ev));
-    // Task 8: registerUi(ctx, runtime) not implemented yet
+    await registerUi(ctx, runtime, { log: runtime.log });
     return () => runtime.dispose();
   } catch (err) {
     return () => {};
