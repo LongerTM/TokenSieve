@@ -774,12 +774,19 @@ export function createRuntime({ config, dataDir, fetchImpl = fetch, onLog = () =
     const useQuality = config.qualityMode === "always" && job.tool === "read";
     const primary = useQuality ? config.qualityModel : config.model;
 
-    const state = modelStates.get(primary);
+    
+  let state = modelStates.get(primary);
+  if (state?.state !== "ready") {
+    await ensureModels();
+    state = modelStates.get(primary);
     if (state?.state !== "ready") {
       ledger.append({ type: "skip", sessionID: job.sessionID, reason: "model_not_ready" });
       log("skip", { sessionID: job.sessionID, reason: "model_not_ready" });
       return null;
     }
+  }
+
+
 
     try {
       const ps = await ollamaPs(config.ollamaUrl, fetchImpl);

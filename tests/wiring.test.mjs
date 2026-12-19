@@ -121,3 +121,16 @@ test("invalid summary from 2b falls back to 4b; failure cached as raw, not subst
     assert.equal(all.filter((e) => e.type === "llm" && e.ok).length, 1);
   } finally { rt.dispose(); await new Promise((r) => srv.close(r)); }
 });
+
+test("missing model state is recovered via ensureModels before skip", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ls-"));
+  const s = await fakeOllama();
+  const rt = createRuntime({ config: cfg(s.url), dataDir: dir });
+  try {
+    await rt.handleExecuteAfter({ tool: "read", status: "completed", sessionID: "s1", result: { content: [{ type: "text", text: code }] } });
+    await rt.idle();
+    assert.equal(rt.modelStates.get("qwen3.5:2b").state, "ready");
+    assert.ok(rt.ledger.readAll().some((e) => e.type === "llm" && e.ok === true));
+    assert.equal(rt.cache.size, 1);
+  } finally { rt.dispose(); await s.close(); }
+});
