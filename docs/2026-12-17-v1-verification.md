@@ -1,7 +1,7 @@
 # local-saver V1 — проверка в живом OpenCode
 
 Дата: 2026-12-19. Плагин: `local-saver` (HEAD `772686c` + правки этой проверки).
-CLI: `%USERPROFILE%\AppData\Local\Programs\ai.opencode.desktop\opencode-cli.exe`, запуск с `--standalone` (свежий сервер → свежий плагин).
+CLI: `opencode-cli.exe` (OpenCode Desktop), запуск с `--standalone` (свежий сервер → свежий плагин).
 Ollama: `http://127.0.0.1:11434`, модели `qwen3.5:2b`, `qwen3.5:4b`, `qwen3.5:0.8b`.
 Сессии проверки шли на `zai/glm-4.5-flash` (облачная модель; `providerID: "zai"`, поэтому подмена истории разрешена).
 

@@ -948,7 +948,7 @@ git commit -m "feat: /localsaver command, stats tool and install script"
 - Create: `docs/2026-12-17-v1-verification.md`; при необходимости Modify: `local-saver.js` (адаптер `get/setToolResultText` под реальную форму `result`)
 
 **Interfaces:**
-- Consumes: всё предыдущее; CLI `%USERPROFILE%\AppData\Local\Programs\ai.opencode.desktop\resources\opencode-cli.exe`; реальная Ollama с `qwen3.5:2b` и `qwen3.5:4b`.
+- Consumes: всё предыдущее; CLI `opencode-cli.exe` (OpenCode Desktop); реальная Ollama с `qwen3.5:2b` и `qwen3.5:4b`.
 - Produces: отчёт о проверке с фактами (лог, цифры), исправления адаптера при расхождении формы.
 
 Шаги проверки (каждый — с реальным прогоном `opencode-cli.exe run --auto -m console-deepseek/deepseek-flash --title "ls verify N" <prompt>` и чтением `~/.config/opencode/local-saver/{local-saver.log,ledger.jsonl}`):
