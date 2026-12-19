@@ -29,7 +29,7 @@ test("no-op cases: small text, no signals, pure repetition without errors", () =
 test("edge cases: empty, single line, CRLF", () => {
   assert.equal(compressShell("", opts).changed, false);
   assert.equal(compressShell("one line", opts).changed, false);
-  const crlf = log.replace(/\n/g, "\r\n");
+  const crlf = log.replace(/\r?\n/g, "\r\n");
   const r = compressShell(crlf, opts);
   assert.equal(r.changed, true);
   assert.ok(!r.text.includes("\r"));
