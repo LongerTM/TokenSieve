@@ -91,7 +91,7 @@ scripts\install.ps1
 ## Разработка
 
 ```powershell
-node --test tests/        # запустить тесты
+node --test               # запустить тесты
 node --check local-saver.js
 node scripts/make_fixtures.mjs
 npm.cmd pack --dry-run    # проверить упаковку
