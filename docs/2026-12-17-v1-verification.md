@@ -103,7 +103,7 @@ Ledger:
 {"type":"llm","hash":"db7c669c6ef0ccfc92c477e8263cc8884dcb62e151deb00fba5a1492bf2c0d31","sessionID":"ses_d72888531ffewJxt2uhKsB40YK","tool":"read","before":13992,"after":1191,"model":"qwen3.5:0.8b","ms":12216,"ok":true}
 ```
 
-Найдено расхождение: в момент pull фоновая задача `summarize` вызывала `ensureModels()` повторно, и модель скачивалась двумя параллельными запросами — в ledger видно две записи `pull` с одинаковым временем (`08:45:09.343` и `08:45:09.344`). Исправлено: в `ensureModels()` добавлен in-flight `Map` промисов на модель (повторный вызов ждёт уже идущий `ensureModel`, а не стартует второй pull). Добавлен тест `concurrent ensureModels pulls a missing model only once`; `node --test tests/` → 31/31 pass. После правки плагин переустановлен.
+Найдено расхождение: в момент pull фоновая задача `summarize` вызывала `ensureModels()` повторно, и модель скачивалась двумя параллельными запросами — в ledger видно две записи `pull` с одинаковым временем (`08:45:09.343` и `08:45:09.344`). Исправлено: в `ensureModels()` добавлен in-flight `Map` промисов на модель (повторный вызов ждёт уже идущий `ensureModel`, а не стартует второй pull). Добавлен тест `concurrent ensureModels pulls a missing model only once`.
 
 Конфиг восстановлен (`model: "qwen3.5:2b"`, `qualityMode: "auto"`).
 
@@ -137,10 +137,11 @@ Ledger:
 | 7. autoPull | pass (реальный pull `qwen3.5:0.8b` → `llm ok`) |
 | 8. npm-упаковка | pass (4 файла) |
 
-Тесты: `node --test tests/` → **31/31 pass**, `node --check local-saver.js` → OK.
+Тесты: `node --test tests/` → **33/33 pass**, `node --check local-saver.js` → OK.
 
 Найденные расхождения и исправления:
 
 1. Повторный параллельный pull при `ensureModels()` из фонового `summarize` — исправлено дедупликацией in-flight промисов + тест.
 2. Форма `result` на живом OpenCode — `{ type: "text", value }`; адаптер уже поддерживал, правок не потребовалось.
-3. BOM в `config.json` при записи PowerShell 5 приводит к откату на дефолты — зафиксировано как особенность окружения (писать без BOM).
+3. BOM в `config.json` при записи PowerShell 5 приводит к откату на дефолты — `loadConfigFile` теперь снимает ведущий BOM + тест.
+4. Таймаут `ollamaChat` снимался сразу после получения заголовков, не покрывая чтение тела ответа — перенесён в `finally` + тест на медленное тело.

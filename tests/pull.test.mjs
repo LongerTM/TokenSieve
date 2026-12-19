@@ -76,6 +76,19 @@ test("ollamaChat sends think:false and aborts on timeout", async () => {
   } finally { await s.close(); }
 });
 
+test("ollamaChat timeout also covers a slow response body", async () => {
+  const s = await fake({
+    "/api/chat": (req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write('{"message":');
+      setTimeout(() => { if (!res.writableEnded && !res.destroyed) res.end('{"content":"late"}}'); }, 300);
+    },
+  });
+  try {
+    await assert.rejects(() => ollamaChat(s.url, "qwen3.5:2b", "hello", { timeoutMs: 50 }), /timeout/i);
+  } finally { await s.close(); }
+});
+
 test("decideLlmCall respects foreign loaded models", () => {
   const ps = [{ name: "gpt-oss:20b", size: 1 }];
   assert.deepEqual(decideLlmCall(ps, "qwen3.5:2b", true), { allow: false, reason: "foreign_model" });

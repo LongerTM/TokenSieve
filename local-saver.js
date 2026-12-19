@@ -587,19 +587,19 @@ export async function ollamaChat(baseUrl, model, prompt, { timeoutMs = 120000, n
         options: { num_ctx: numCtx, num_predict: numPredict, temperature: 0 },
       }),
     });
-    clearTimeout(timer);
     if (!resp.ok) throw new Error(`Chat failed: ${resp.status} ${resp.statusText}`);
     const body = await resp.json();
-    if (body.error || typeof body.error !== "undefined") throw new Error(body.error);
+    if (typeof body.error !== "undefined") throw new Error(String(body.error));
     const content = body.message?.content ?? "";
     if (typeof content !== "string" || !content.trim()) throw new Error("empty response");
     return { content, ms: Math.round(performance.now() - t0) };
   } catch (e) {
-    clearTimeout(timer);
-    if (e.name === "AbortError" || e.message.includes("timeout")) {
+    if (e?.name === "AbortError" || /timeout/i.test(String(e?.message || ""))) {
       throw new Error(`timeout after ${timeoutMs}ms`);
     }
     throw e;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -706,14 +706,15 @@ export function rewriteContext(messages, cache, { keepRecentTurns = 3, contextMi
 
 const NEVER_TOOLS = new Set(["edit", "write", "apply_patch", "applypatch", "patch", "localsaver"]);
 
-function loadConfigFile(path) {
+export function loadConfigFile(path) {
   if (!existsSync(path)) {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, JSON.stringify(DEFAULTS, null, 2));
     return {};
   }
   try {
-    return JSON.parse(readFileSync(path, "utf8"));
+    const raw = readFileSync(path, "utf8").replace(/^\uFEFF/, "");
+    return JSON.parse(raw);
   } catch {
     return {};
   }
