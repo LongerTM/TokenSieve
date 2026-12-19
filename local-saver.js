@@ -929,9 +929,47 @@ export function createRuntime({ config, dataDir, fetchImpl = fetch, onLog = () =
     }
   };
 
+  const describeResultForm = (part) => {
+    const res = part?.result;
+    const out = { partType: part?.type, resultType: res === null ? "null" : Array.isArray(res) ? "array" : typeof res };
+    if (res && typeof res === "object") {
+      if (Array.isArray(res)) {
+        out.length = res.length;
+        out.itemTypes = res.slice(0, 5).map((p) => (p && typeof p === "object" ? `${p.type}:${Object.keys(p).join(",")}` : typeof p));
+      } else {
+        out.keys = Object.keys(res).slice(0, 12);
+        if (typeof res.value === "string") out.valueType = `string(${res.value.length})`;
+        else if (res.value !== undefined) out.valueType = typeof res.value;
+        if (typeof res.text === "string") out.textType = `string(${res.text.length})`;
+        else if (res.text !== undefined) out.textType = typeof res.text;
+      }
+    } else if (typeof res === "string") {
+      out.length = res.length;
+    }
+    return out;
+  };
+  let contextFormLogged = false;
+
   const handleContext = (ev) => {
     const started = Date.now();
     try {
+      if (!contextFormLogged) {
+        contextFormLogged = true;
+        let form = null;
+        try {
+          for (const m of ev?.messages || []) {
+            if (!Array.isArray(m?.content)) continue;
+            for (const part of m.content) {
+              if (part?.type === "tool-result") {
+                form = { model: ev?.model, messageRole: m.role, ...describeResultForm(part) };
+                break;
+              }
+            }
+            if (form) break;
+          }
+        } catch {}
+        log("context_form", { form });
+      }
       const r = rewriteContext(ev.messages, cache, {
         keepRecentTurns: config.keepRecentTurns,
         contextMinChars: config.contextMinChars,
@@ -1004,10 +1042,13 @@ export function createRuntime({ config, dataDir, fetchImpl = fetch, onLog = () =
     return results;
   };
 
+  const modelEnsurePromises = new Map();
   const ensureModels = async () => {
     const run = async (model) => {
       const state = modelStates.get(model);
-      if (state?.state !== "ready") {
+      if (state?.state === "ready") return;
+      if (modelEnsurePromises.has(model)) return modelEnsurePromises.get(model);
+      const task = (async () => {
         try {
           const result = await ensureModel({
             baseUrl: config.ollamaUrl,
@@ -1031,6 +1072,12 @@ export function createRuntime({ config, dataDir, fetchImpl = fetch, onLog = () =
         } catch (err) {
           log("ensure_error", { err: String(err) });
         }
+      })();
+      modelEnsurePromises.set(model, task);
+      try {
+        await task;
+      } finally {
+        modelEnsurePromises.delete(model);
       }
     };
 

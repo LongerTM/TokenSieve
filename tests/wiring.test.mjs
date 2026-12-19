@@ -134,3 +134,29 @@ test("missing model state is recovered via ensureModels before skip", async () =
     assert.equal(rt.cache.size, 1);
   } finally { rt.dispose(); await s.close(); }
 });
+
+test("concurrent ensureModels pulls a missing model only once", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ls-"));
+  let pullCount = 0;
+  const srv = createServer(async (req, res) => {
+    for await (const _ of req);
+    if (req.url === "/api/tags") { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ models: [] })); return; }
+    if (req.url === "/api/pull") {
+      pullCount++;
+      res.writeHead(200, { "content-type": "application/x-ndjson" });
+      setTimeout(() => res.write('{"status":"pulling","completed":0,"total":10}\n'), 10);
+      setTimeout(() => res.end('{"status":"success"}\n'), 60);
+      return;
+    }
+    res.writeHead(404); res.end();
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  const rt = createRuntime({ config: cfg(url), dataDir: dir });
+  try {
+    await Promise.all([rt.ensureModels(), rt.ensureModels()]);
+    assert.equal(pullCount, 1);
+    assert.equal(rt.modelStates.get("qwen3.5:2b").state, "ready");
+    assert.equal(rt.ledger.readAll().filter((e) => e.type === "pull").length, 1);
+  } finally { rt.dispose(); await new Promise((r) => srv.close(r)); }
+});
