@@ -5,108 +5,126 @@
 ![OpenCode 2.6+](https://img.shields.io/badge/OpenCode-2.6%2B-blue)
 ![Ollama](https://img.shields.io/badge/Ollama-local-green)
 
-Плагин для [OpenCode](https://opencode.ai), который бережёт контекст облачных моделей: детерминированно сжимает шумные выводы `shell`, в фоне делает локальные LLM-выжимки больших результатов через Ollama и подменяет старые большие `tool-result` в истории на готовые выжимки.
+[English](README.md) | [Русский](README.ru.md)
 
-Всё работает локально: единственный файл `local-saver.js`, без внешних npm-зависимостей, сеть — только до вашей Ollama.
+An [OpenCode](https://opencode.ai) plugin that saves cloud-model context: it deterministically compresses noisy `shell` output, generates local LLM summaries of large tool results in the background via Ollama, and replaces old large `tool-result` entries in conversation history with cached summaries.
 
-> **Неофициальный плагин.** Проект не связан с OpenCode или Ollama и не одобрен ими; названия используются только для обозначения совместимости.
+Everything runs locally: a single `local-saver.js` file, zero npm dependencies, and network access only to your own Ollama instance.
 
-## Возможности
+> **Unofficial plugin.** This project is not affiliated with or endorsed by OpenCode or Ollama; their names are used only to describe compatibility.
 
-- **Правила для `shell`** — схлопывает однотипные строки (например, сотни `[vite] transforming …`), сохраняя ошибки, стектрейсы, `file:line`, итоговые счётчики и предупреждения. Работает мгновенно, без LLM.
-- **Фоновые LLM-выжимки** — большие результаты `read`/`shell`/других инструментов сжимаются локальной моделью (`qwen3.5:2b` по умолчанию, `qwen3.5:4b` для quality/fallback). Очередь с параллелизмом 1, дедупликация и кэш по SHA-256, валидация выжимок по «якорям».
-- **Подмена старой истории** — в `session.context` старые `tool-result` заменяются на сохранённые выжимки с маркером экономии; свежие ходы и сообщения `user`/`assistant` не трогаются. Для локальной Ollama подмена не применяется.
-- **Бережное отношение к Ollama** — если загружена чужая модель, выжимка пропускается и модель не вытесняется; недоступность Ollama не ломает сессию.
-- **Автозагрузка моделей** — при `autoPull: true` недостающая модель скачивается через `/api/pull` с прогрессом; параллельные запросы дедуплицируются.
-- **Статистика** — команда `/localsaver` и инструмент `localsaver_stats` показывают сэкономленные символы и токены по сессии или по всем сессиям.
+![TokenSieve demo](docs/assets/demo.gif)
 
-## Результаты проверки
+## Features
 
-- **Тесты:** 33/33 pass (`node --test tests/`) — юнит-тесты правил, валидации, кэша, ledger, клиента Ollama, подмены контекста, wiring и UI.
-- **Живая проверка в OpenCode CLI 2.6** (подробности — в [`docs/2026-12-17-v1-verification.md`](docs/2026-12-17-v1-verification.md)):
+- **Deterministic `shell` rules** — collapses repetitive lines (e.g. hundreds of `[vite] transforming …`), while keeping errors, stack traces, `file:line`, summary counters and warnings. Runs instantly, no LLM involved.
+- **Background LLM summaries** — large `read`/`shell`/other tool results are compressed by a local Ollama model (`qwen3.5:2b` by default, `qwen3.5:4b` for quality/fallback). Single-worker queue, SHA-256 deduplication and caching, anchor-based summary validation.
+- **History substitution** — in `session.context`, old `tool-result` entries are replaced with cached summaries and a savings marker; recent turns and `user`/`assistant` messages are never touched. Substitution is skipped for local Ollama targets.
+- **Respects Ollama** — if a foreign model is loaded, summarization is skipped and the model is not evicted; down/overloaded Ollama never breaks the session.
+- **Model auto-pull** — with `autoPull: true`, a missing base model is downloaded via `/api/pull` with progress; concurrent pull requests are deduplicated.
+- **Statistics** — `/localsaver` command and `localsaver_stats` tool show saved characters and estimated tokens per session or across all sessions.
 
-| Критерий | Результат |
+## Live verification results
+
+- **Tests:** 33/33 passing (`node --test`) — rules, summary validation, cache, ledger, Ollama client, context substitution, wiring and UI.
+- **Live check in OpenCode CLI 2.6** (details in [`docs/2026-12-17-v1-verification.md`](docs/2026-12-17-v1-verification.md)):
+
+| Check | Result |
 | --- | --- |
-| Сжатие `shell`-лога | 31 244 → 759 симв. (−97,6 %), задержка хука 3 мс |
-| Ключевые факты сохранены | 1247 passed, `promo.ts:142`, `vendor-charts`, маркер пропущенных строк |
-| Подмена в истории | 13 959 → 1 484 симв. (−89,4 %) |
-| Quality mode | `qwen3.5:4b` для `read` при `qualityMode: "always"` |
-| AutoPull | реальная загрузка `qwen3.5:0.8b` и выжимка без перезапуска |
-| Чужая модель | `skip foreign_model`, загруженная модель не выгружается |
-| Отказ Ollama | сессия завершается штатно, правила продолжают работать |
-| `/localsaver` и stats | цифры совпадают с ledger и сохраняются после перезапуска |
+| `shell` log compression | 31,244 → 759 chars (−97.6%), hook latency 3 ms |
+| Key facts preserved | 1247 passed, `promo.ts:142`, `vendor-charts`, skipped-lines marker |
+| History substitution | 13,959 → 1,484 chars (−89.4%) |
+| Quality mode | `qwen3.5:4b` used for `read` with `qualityMode: "always"` |
+| Auto-pull | real `qwen3.5:0.8b` download followed by a summary, no restart |
+| Foreign model | `skip foreign_model`, loaded model stays in memory |
+| Ollama outage | session completes normally, deterministic rules still work |
+| `/localsaver` & stats | numbers match ledger and persist across restarts |
 
-## Как это работает
+![TokenSieve stats](docs/assets/stats.png)
 
-1. **`tool.execute.after`** — детерминированно сжимает завершённый вывод `shell` и ставит большие результаты в фоновую очередь на выжимку.
-2. **Фоновый воркер** — вызывает Ollama (`/api/chat`), проверяет выжимку и кладёт её в `cache.jsonl`.
-3. **`session.context`** — подменяет старые `tool-result` из кэша на выжимку с пометкой `[local-saver: сжато…]`.
+## How it works
 
-## Требования
+1. **`tool.execute.after`** — deterministically compresses completed `shell` output and enqueues large results for background summarization.
+2. **Background worker** — calls Ollama (`/api/chat`), validates the summary and stores it in `cache.jsonl`.
+3. **`session.context`** — substitutes old `tool-result` entries from the cache with a summary and a `[local-saver: сжато…]` marker.
+
+## Requirements
 
 - [OpenCode](https://opencode.ai) 2.6+
-- [Ollama](https://ollama.com) (`http://127.0.0.1:11434`)
-- Модели Ollama: `qwen3.5:2b` (основная), `qwen3.5:4b` (quality/fallback)
+- [Ollama](https://ollama.com) running at `http://127.0.0.1:11434`
+- Ollama models: `qwen3.5:2b` (main), `qwen3.5:4b` (quality/fallback)
 
-## Установка
+## Installation
+
+One-liner (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/LongerTM/TokenSieve/main/scripts/install-remote.ps1 | iex
+```
+
+Or from source:
 
 ```powershell
 git clone https://github.com/LongerTM/TokenSieve.git
 cd TokenSieve
-scripts\install.ps1
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 ```
 
-Скрипт копирует `local-saver.js` в `%USERPROFILE%\.config\opencode\plugins\local-saver.js`. После установки перезапустите OpenCode.
+The script copies `local-saver.js` to `%USERPROFILE%\.config\opencode\plugins\local-saver.js`. Restart OpenCode afterwards.
 
-## Использование
+On first run the plugin creates `~/.config/opencode/local-saver/config.json` with defaults and, with `autoPull: true`, downloads `qwen3.5:2b` automatically if it is missing.
 
-- `/localsaver` или `/localsaver session` — статистика текущей сессии
-- `/localsaver all` — статистика по всем сессиям
-- `/localsaver pull [base|quality|all]` — скачать недостающие модели Ollama
-- `/localsaver help` — справка
-- Инструмент `localsaver_stats` — статистика для агента
+## Usage
 
-## Конфигурация
+- `/localsaver` or `/localsaver session` — stats for the current session
+- `/localsaver all` — stats across all sessions
+- `/localsaver pull [base|quality|all]` — download missing Ollama models
+- `/localsaver help` — help
+- `localsaver_stats` tool — stats for the agent
 
-Файл `~/.config/opencode/local-saver/config.json` создаётся с дефолтами при первом запуске.
+## Configuration
 
-| Поле | По умолчанию | Описание |
+Config file: `~/.config/opencode/local-saver/config.json` (created with defaults on first run).
+
+| Field | Default | Description |
 | --- | --- | --- |
-| `enabled` | `true` | Включить плагин |
-| `model` | `"qwen3.5:2b"` | Основная модель Ollama для фоновых выжимок |
-| `qualityModel` | `"qwen3.5:4b"` | Quality/fallback-модель |
-| `qualityMode` | `"auto"` | `"off"` — только основная; `"auto"` — 4b как fallback после провала валидации; `"always"` — 4b для `read` |
-| `ollamaUrl` | `"http://127.0.0.1:11434"` | Адрес Ollama |
-| `rulesMinChars` | `1500` | Минимальная длина shell-вывода для сжатия правилами |
-| `rulesMaxChars` | `6000` | Максимальная длина результата после сжатия правилами |
-| `llmMinChars` | `6000` | Минимальная длина результата для фоновой LLM-выжимки |
-| `maxSummaryChars` | `1400` | Максимальная длина выжимки |
-| `contextMinChars` | `3000` | Минимальная длина старого tool-result для подмены в истории |
-| `keepRecentTurns` | `3` | Сколько последних ходов ассистента не трогать |
-| `respectOtherModels` | `true` | Не вытеснять чужие загруженные модели Ollama |
-| `llmTimeoutMs` | `120000` | Таймаут запроса к Ollama (мс) |
-| `autoPull` | `true` | Автоматически скачивать основную модель при старте |
-| `autoPullQuality` | `false` | Автоматически скачивать quality-модель при старте |
+| `enabled` | `true` | Enable the plugin |
+| `model` | `"qwen3.5:2b"` | Main Ollama model for background summaries |
+| `qualityModel` | `"qwen3.5:4b"` | Quality/fallback model |
+| `qualityMode` | `"auto"` | `"off"` — main model only; `"auto"` — 4b fallback after validation failure; `"always"` — 4b for `read` |
+| `ollamaUrl` | `"http://127.0.0.1:11434"` | Ollama endpoint |
+| `rulesMinChars` | `1500` | Minimum shell output length for rule-based compression |
+| `rulesMaxChars` | `6000` | Maximum result length after rule-based compression |
+| `llmMinChars` | `6000` | Minimum result length for background LLM summarization |
+| `maxSummaryChars` | `1400` | Maximum summary length |
+| `contextMinChars` | `3000` | Minimum old tool-result length for history substitution |
+| `keepRecentTurns` | `3` | Number of recent assistant turns left untouched |
+| `respectOtherModels` | `true` | Do not evict other loaded Ollama models |
+| `llmTimeoutMs` | `120000` | Ollama request timeout (ms) |
+| `autoPull` | `true` | Automatically pull the main model on start |
+| `autoPullQuality` | `false` | Automatically pull the quality model on start |
 
-Данные плагина лежат в `~/.config/opencode/local-saver/`: `config.json`, `cache.jsonl`, `ledger.jsonl`, `local-saver.log`.
+Plugin data lives in `~/.config/opencode/local-saver/`: `config.json`, `cache.jsonl`, `ledger.jsonl`, `local-saver.log`.
 
-## Приватность
+## Privacy
 
-Плагин не содержит телеметрии и не отправляет данные наружу: сеть — только до вашей Ollama (`ollamaUrl`). Конфиг, кэш выжимок, ledger и лог лежат локально в `~/.config/opencode/local-saver/`.
+The plugin contains no telemetry and sends no data anywhere except to your Ollama (`ollamaUrl`). Config, summary cache, ledger and log stay local in `~/.config/opencode/local-saver/`.
 
-Как и задумано, сжатые результаты и выжимки попадают в контекст той облачной модели OpenCode, с которой вы работаете; локальная модель Ollama получает только содержимое больших результатов инструментов.
+As intended, compressed results and summaries are part of the context sent to the cloud model you use with OpenCode; the local Ollama model only receives the content of large tool results.
 
-## Разработка
+## Development
 
 ```powershell
-node --test               # запустить тесты
+node --test               # run tests
 node --check local-saver.js
 node scripts/make_fixtures.mjs
-npm.cmd pack --dry-run    # проверить упаковку
+npm.cmd pack --dry-run    # check package contents
 ```
 
-План и дизайн: [`docs/2026-12-17-local-saver-design.md`](docs/2026-12-17-local-saver-design.md), [`docs/superpowers/plans/2026-12-17-local-saver.md`](docs/superpowers/plans/2026-12-17-local-saver.md).
+CI runs the test suite on Node 20 and Node 22. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Лицензия
+Design and plan: [`docs/2026-12-17-local-saver-design.md`](docs/2026-12-17-local-saver-design.md), [`docs/superpowers/plans/2026-12-17-local-saver.md`](docs/superpowers/plans/2026-12-17-local-saver.md).
+
+## License
 
 [MIT](LICENSE)
